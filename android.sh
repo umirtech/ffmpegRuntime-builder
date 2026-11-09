@@ -840,6 +840,9 @@ clean_and_fetch_sources(){
 	# Patch libavformat/img2enc so each image-sequence frame is resolved
 	# through the runtime path callback, allowing SAF output patterns.
 	if ! patch_saf_pattern_output_hook; then return 1; fi
+	# Patch libavformat/segment so each segment file is resolved through
+	# the runtime path callback, allowing SAF segment output patterns.
+	if ! patch_segment_saf_output_hook; then return 1; fi
 	# Guard upstream binder threadpool init: unpatched, every ffmpeg run
 	# SIGABRTs on API 35+ app processes ("cannot be shrunk after starting").
 	if ! patch_binder_threadpool_guard; then return 1; fi
@@ -1136,6 +1139,163 @@ print("SAF pattern output hook injected")
 PYEOF
     if [ $? -ne 0 ]; then
         echo "SAF pattern output hook injection failed" >&2
+        return 1
+    fi
+    return 0
+}
+
+patch_segment_saf_output_hook(){
+    local TARGET="$FFMPEG_SOURCE_DIR/libavformat/segment.c"
+    if [ ! -f "$TARGET" ]; then
+        echo "segment.c not found; SAF segment output hook not injected" >&2
+        return 1
+    fi
+    if grep -q "FFSHELL_SEGMENT_SAF_OUTPUT_HOOK" "$TARGET" 2>/dev/null; then
+        echo "SAF segment output hook already present."
+        return 0
+    fi
+    python3 - "$TARGET" <<'PYEOF'
+import sys
+path = sys.argv[1]
+src = open(path).read()
+
+# 1. Header injection
+anchor = '#include "mux.h"\n' if False else None
+# segment.c may not include mux.h; inject after first #include of avformat.h-ish. Use a robust anchor: the file's own includes.
+# We'll inject after the last #include line that exists.
+import re
+# Find a stable anchor: the ff_format_set_url usage? Instead anchor on the first occurrence of "static int set_segment_filename"
+hdr_anchor = 'static int set_segment_filename(AVFormatContext *s)\n'
+assert hdr_anchor in src, "set_segment_filename anchor not found"
+hdr_add = '''/* ---- FFSHELL_SEGMENT_SAF_OUTPUT_HOOK (injected by android.sh) -------- */
+#include <unistd.h>
+extern char *ffshell_saf_pattern_path_hook_request(const char *raw_path, int *fd_to_close);
+/* ---- end FFSHELL_SEGMENT_SAF_OUTPUT_HOOK declaration ----------------- */
+
+'''
+src = src.replace(hdr_anchor, hdr_add + hdr_anchor, 1)
+
+# 2. Wrap io_open in segment_start:
+#    if ((err = s->io_open(s, &oc->pb, oc->url, AVIO_FLAG_WRITE, NULL)) < 0) {
+old1 = '    if ((err = s->io_open(s, &oc->pb, oc->url, AVIO_FLAG_WRITE, NULL)) < 0) {\n        av_log(s, AV_LOG_ERROR, "Failed to open segment \'%s\'\\n", oc->url);\n        return err;\n    }'
+new1 = '''    /* ---- FFSHELL_SEGMENT_SAF_OUTPUT_HOOK (injected by android.sh) ---- */
+    {
+        const char *ffshell_open_path = oc->url;
+        char *ffshell_hook_url = NULL;
+        int ffshell_hook_fd = -1;
+        if (ffshell_open_path && ffshell_open_path[0] != '/' &&
+            strncmp(ffshell_open_path, "appfd:", 6) &&
+            !strstr(ffshell_open_path, "://") &&
+            strncmp(ffshell_open_path, "pipe:", 5)) {
+            ffshell_hook_url = ffshell_saf_pattern_path_hook_request(ffshell_open_path, &ffshell_hook_fd);
+        }
+        if ((err = s->io_open(s, &oc->pb,
+                              ffshell_hook_url ? ffshell_hook_url : ffshell_open_path,
+                              AVIO_FLAG_WRITE, NULL)) < 0) {
+            if (ffshell_hook_fd >= 0) close(ffshell_hook_fd);
+            av_free(ffshell_hook_url);
+            av_log(s, AV_LOG_ERROR, "Failed to open segment '%s'\\n", oc->url);
+            return err;
+        }
+        if (ffshell_hook_fd >= 0) close(ffshell_hook_fd);
+        av_free(ffshell_hook_url);
+    }
+    /* ---- end FFSHELL_SEGMENT_SAF_OUTPUT_HOOK ------------------------- */
+'''
+assert old1 in src, "segment_start io_open anchor not found"
+src = src.replace(old1, new1, 1)
+
+# 3. Wrap io_open in init path (header_filename ? header_filename : oc->url):
+old2 = '''        if ((ret = s->io_open(s, &oc->pb,
+                              seg->header_filename ? seg->header_filename : oc->url,
+                              AVIO_FLAG_WRITE, NULL)) < 0) {
+            av_log(s, AV_LOG_ERROR, "Failed to open segment '%s'\\n", oc->url);
+            return ret;
+        }'''
+new2 = '''        /* ---- FFSHELL_SEGMENT_SAF_OUTPUT_HOOK (injected by android.sh) ---- */
+        {
+            const char *ffshell_open_path = seg->header_filename ? seg->header_filename : oc->url;
+            char *ffshell_hook_url = NULL;
+            int ffshell_hook_fd = -1;
+            if (ffshell_open_path && ffshell_open_path[0] != '/' &&
+                strncmp(ffshell_open_path, "appfd:", 6) &&
+                !strstr(ffshell_open_path, "://") &&
+                strncmp(ffshell_open_path, "pipe:", 5)) {
+                ffshell_hook_url = ffshell_saf_pattern_path_hook_request(ffshell_open_path, &ffshell_hook_fd);
+            }
+            if ((ret = s->io_open(s, &oc->pb,
+                                  ffshell_hook_url ? ffshell_hook_url : ffshell_open_path,
+                                  AVIO_FLAG_WRITE, NULL)) < 0) {
+                if (ffshell_hook_fd >= 0) close(ffshell_hook_fd);
+                av_free(ffshell_hook_url);
+                av_log(s, AV_LOG_ERROR, "Failed to open segment '%s'\\n", oc->url);
+                return ret;
+            }
+            if (ffshell_hook_fd >= 0) close(ffshell_hook_fd);
+            av_free(ffshell_hook_url);
+        }
+        /* ---- end FFSHELL_SEGMENT_SAF_OUTPUT_HOOK ------------------------- */
+'''
+assert old2 in src, "init path io_open anchor not found"
+src = src.replace(old2, new2, 1)
+
+# 4. Wrap oc->io_open in seg_write_header:
+old3 = '        if ((ret = oc->io_open(oc, &oc->pb, oc->url, AVIO_FLAG_WRITE, NULL)) < 0)\n            return ret;'
+new3 = '''        /* ---- FFSHELL_SEGMENT_SAF_OUTPUT_HOOK (injected by android.sh) ---- */
+        {
+            const char *ffshell_open_path = oc->url;
+            char *ffshell_hook_url = NULL;
+            int ffshell_hook_fd = -1;
+            if (ffshell_open_path && ffshell_open_path[0] != '/' &&
+                strncmp(ffshell_open_path, "appfd:", 6) &&
+                !strstr(ffshell_open_path, "://") &&
+                strncmp(ffshell_open_path, "pipe:", 5)) {
+                ffshell_hook_url = ffshell_saf_pattern_path_hook_request(ffshell_open_path, &ffshell_hook_fd);
+            }
+            if ((ret = oc->io_open(oc, &oc->pb,
+                                   ffshell_hook_url ? ffshell_hook_url : ffshell_open_path,
+                                   AVIO_FLAG_WRITE, NULL)) < 0) {
+                if (ffshell_hook_fd >= 0) close(ffshell_hook_fd);
+                av_free(ffshell_hook_url);
+                return ret;
+            }
+            if (ffshell_hook_fd >= 0) close(ffshell_hook_fd);
+            av_free(ffshell_hook_url);
+        }
+        /* ---- end FFSHELL_SEGMENT_SAF_OUTPUT_HOOK ------------------------- */
+'''
+assert old3 in src, "seg_write_header io_open anchor not found"
+src = src.replace(old3, new3, 1)
+
+# 5. (optional) Wrap segment_list_open list_pb open:
+old4 = '    ret = s->io_open(s, &seg->list_pb, seg->temp_list_filename, AVIO_FLAG_WRITE, NULL);'
+new4 = '''    /* ---- FFSHELL_SEGMENT_SAF_OUTPUT_HOOK (injected by android.sh) ---- */
+    {
+        const char *ffshell_open_path = seg->temp_list_filename;
+        char *ffshell_hook_url = NULL;
+        int ffshell_hook_fd = -1;
+        if (ffshell_open_path && ffshell_open_path[0] != '/' &&
+            strncmp(ffshell_open_path, "appfd:", 6) &&
+            !strstr(ffshell_open_path, "://") &&
+            strncmp(ffshell_open_path, "pipe:", 5)) {
+            ffshell_hook_url = ffshell_saf_pattern_path_hook_request(ffshell_open_path, &ffshell_hook_fd);
+        }
+        ret = s->io_open(s, &seg->list_pb,
+                         ffshell_hook_url ? ffshell_hook_url : ffshell_open_path,
+                         AVIO_FLAG_WRITE, NULL);
+        if (ffshell_hook_fd >= 0) close(ffshell_hook_fd);
+        av_free(ffshell_hook_url);
+    }
+    /* ---- end FFSHELL_SEGMENT_SAF_OUTPUT_HOOK ------------------------- */
+'''
+assert old4 in src, "segment_list_open io_open anchor not found"
+src = src.replace(old4, new4, 1)
+
+open(path, "w").write(src)
+print("SAF segment output hook injected")
+PYEOF
+    if [ $? -ne 0 ]; then
+        echo "SAF segment output hook injection failed" >&2
         return 1
     fi
     return 0
