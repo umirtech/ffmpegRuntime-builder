@@ -454,6 +454,29 @@ char *ffshell_path_hook_request(int is_output, const char *raw_path)
 /* Caller-owned path hook for per-file image2 output (SAF patterns)     */
 /* ------------------------------------------------------------------ */
 
+/* Extract the fd from an "appfd:N" URL so callers can close the original
+ * after appfd_open() duplicated it. Tolerates the "?nosync" suffix. */
+static int ffshell_appfd_url_fd(const char *url, int *fd_out)
+{
+    const char *p;
+    char *end;
+    long fd;
+
+    if (!url || !fd_out || strncmp(url, "appfd:", 6))
+        return 0;
+    p = url + 6;
+    errno = 0;
+    fd = strtol(p, &end, 10);
+    if (errno != 0 || end == p)
+        return 0;
+    if (*end != '\0' && strcmp(end, "?nosync"))
+        return 0;
+    if (fd < 0 || fd > INT_MAX)
+        return 0;
+    *fd_out = (int)fd;
+    return 1;
+}
+
 static char *ffshell_owned_path_hook_request(int is_output, const char *raw_path, int *fd_to_close)
 {
     ffshell_path_callback cb;
@@ -481,16 +504,8 @@ static char *ffshell_owned_path_hook_request(int is_output, const char *raw_path
     if (!url)
         return NULL;
 
-    if (fd_to_close && !strncmp(url, "appfd:", 6)) {
-        const char *p = url + 6;
-        char *end = NULL;
-        long fd;
-        errno = 0;
-        fd = strtol(p, &end, 10);
-        if (errno == 0 && end != p && *end == '\0' &&
-            fd >= 0 && fd <= INT_MAX)
-            *fd_to_close = (int)fd;
-    }
+    if (fd_to_close)
+        ffshell_appfd_url_fd(url, fd_to_close);
     return url;
 }
 
@@ -554,17 +569,8 @@ char *ffshell_concat_path_hook_request(const char *raw_path, int *fd_to_close)
     if (!url)
         return NULL;
 
-    if (fd_to_close && !strncmp(url, "appfd:", 6)) {
-        const char *p = url + 6;
-        char *end = NULL;
-        long fd;
-
-        errno = 0;
-        fd = strtol(p, &end, 10);
-        if (errno == 0 && end != p && *end == '\0' &&
-            fd >= 0 && fd <= INT_MAX)
-            *fd_to_close = (int)fd;
-    }
+    if (fd_to_close)
+        ffshell_appfd_url_fd(url, fd_to_close);
     return url;
 }
 

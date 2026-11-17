@@ -5,6 +5,11 @@
  *
  *     ffmpeg -i appfd:190 ...
  *
+ * Optional per-call flag to skip fsync() on close (useful for many small
+ * outputs, e.g. extracted frame sequences on SAF/FUSE storage):
+ *
+ *     ffmpeg -i in.mp4 -vf fps=1 appfd:190?nosync
+ *
  * The protocol does NOT own the caller's original FD.
  * appfd_open() duplicates it and appfd_close() closes the duplicate.
  *
@@ -80,6 +85,9 @@ typedef struct AppFdContext {
      * Pipes/FIFOs generally don't.
      */
     int positional_io;
+
+    /* "?nosync" URL suffix: skip fsync() on close for this descriptor. */
+    int no_sync;
 } AppFdContext;
 
 
@@ -107,10 +115,12 @@ static int appfd_check_offset(int64_t offset)
  * Parse:
  *
  *     appfd:190
+ *     appfd:190?nosync
  *
- * FFmpeg passes the complete URL to url_open().
+ * FFmpeg passes the complete URL to url_open(). The optional "?nosync"
+ * suffix disables fsync() on close for this descriptor only.
  */
-static int appfd_parse_fd(const char *url, int *fd_out)
+static int appfd_parse_fd(const char *url, int *fd_out, int *no_sync_out)
 {
     const char *p;
     char *end;
@@ -118,6 +128,9 @@ static int appfd_parse_fd(const char *url, int *fd_out)
 
     if (!url || !fd_out)
         return AVERROR(EINVAL);
+
+    if (no_sync_out)
+        *no_sync_out = 0;
 
     p = strchr(url, ':');
 
@@ -133,8 +146,15 @@ static int appfd_parse_fd(const char *url, int *fd_out)
     if (errno == ERANGE)
         return AVERROR(EOVERFLOW);
 
-    if (end == p || *end != '\0')
+    if (end == p)
         return AVERROR(EINVAL);
+
+    if (*end != '\0') {
+        if (strcmp(end, "?nosync") != 0)
+            return AVERROR(EINVAL);
+        if (no_sync_out)
+            *no_sync_out = 1;
+    }
 
     if (value < 0 || value > INT_MAX)
         return AVERROR(EINVAL);
@@ -628,6 +648,7 @@ static int appfd_open(URLContext *h,
     int fd_flags;
     int acc_mode;
     int writable;
+    int no_sync = 0;
     int64_t size = -1;
 
     if (!h || !url)
@@ -644,13 +665,15 @@ static int appfd_open(URLContext *h,
     ctx->seekable = 0;
     ctx->writable = 0;
     ctx->positional_io = 0;
+    ctx->no_sync = 0;
 
     /*
      * Parse:
      *
      *     appfd:190
+     *     appfd:190?nosync
      */
-    if (appfd_parse_fd(url, &supplied_fd) < 0) {
+    if (appfd_parse_fd(url, &supplied_fd, &no_sync) < 0) {
         av_log(
                 h,
                 AV_LOG_ERROR,
@@ -761,6 +784,7 @@ static int appfd_open(URLContext *h,
 
     ctx->fd = duplicated_fd;
     ctx->writable = writable;
+    ctx->no_sync = no_sync;
 
     /*
      * Detect seekability and size.
@@ -851,12 +875,14 @@ static int appfd_close(URLContext *h)
 
         /*
          * For output, make a best effort to flush filesystem data.
+         * "?nosync" on the URL opts out (many small outputs, e.g. frame
+         * sequences, otherwise pay one fsync per file).
          *
          * Do not make failure to fsync() prevent the FD from closing.
          */
         if (ctx->writable) {
 
-            if (fsync(ctx->fd) < 0) {
+            if (!ctx->no_sync && fsync(ctx->fd) < 0) {
                 av_log(
                         h,
                         AV_LOG_WARNING,
