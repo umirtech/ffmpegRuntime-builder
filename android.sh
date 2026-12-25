@@ -6,45 +6,46 @@ ARCH_LIST=("armv8a" "armv7a" "x86" "x86-64")
 
 
 ### Enable FFMPEG BUILD MODULES ####
-# Minimal APK-bundlable build: --disable-everything + only what is listed
-# here. Rule: native FFmpeg codecs/filters only (each a few KB), no external
-# libs (x264/x265/vpx/lame/...), no network, no avdevice except lavfi.
+# Minimal APK-bundlable LGPL build: --disable-everything + all native LGPL
+# components plus vetted LGPL/permissive libraries (dav1d, libvpx, libopus,
+# libmp3lame, libaom, SVT-AV1, libvorbis, libwebp, libass/freetype/fribidi/
+# harfbuzz, libjxl, libsoxr, zlib). No GPL (x264/x265/xvid/vidstab) or
+# non-free (fdk-aac) components, and no network protocols.
 ENABLED_CONFIG="\
 		--enable-avcodec \
 		--enable-avformat \
 		--enable-avutil \
     --enable-swscale \
 		--enable-swresample \
-		--enable-libdav1d \
 		--enable-avfilter \
 		--enable-avdevice \
+		--enable-zlib \
+		--enable-libdav1d \
+		--enable-libvpx \
+		--enable-libopus \
+		--enable-libmp3lame \
+		--enable-libaom \
+		--enable-libsvtav1 \
+		--enable-libvorbis \
+		--enable-libwebp \
+		--enable-libass \
+		--enable-libfreetype \
+		--enable-libfribidi \
+		--enable-libharfbuzz \
+		--enable-libjxl \
+		--enable-libsoxr \
 		--enable-mediacodec \
 		--enable-jni \
-    --enable-demuxer=* \
-		--enable-filter=* \
-		--enable-indev=lavfi \
-		--enable-muxer=wav,mp4,matroska,webm,mp3,adts,flac,ogg,opus,mpegts,hls,dash,segment,gif,image2,srt \
-	 	--enable-encoder=mjpeg,utvideo \
-		--enable-encoder=aac,mpeg4 \
-		--enable-encoder=opus,vorbis,flac \
-		--enable-encoder=pcm_s16le,pcm_s24le \
-		--enable-encoder=png,gif \
-		--enable-encoder=h264_mediacodec,hevc_mediacodec \
-		--enable-encoder=srt,mov_text,webvtt,ass \
-		--enable-encoder=wrapped_avframe,rawvideo \
-		--enable-decoder=wrapped_avframe,rawvideo \
-		--enable-decoder=pcm_s32le,pcm_f32le,pcm_u8 \
-		--enable-decoder=h264,hevc,vp8,vp9,libdav1d \
-		--enable-decoder=flv,vp6f,gif,dvbsub,dvdsub,pgssub,utvideo \
-		--enable-decoder=adpcm_swf,mpeg4,wmv3,mpeg1video,mpeg2video \
-		--enable-decoder=mpeg2audio,msmpeg4v2,msmpeg4v3,theora,truehd \
-		--enable-decoder=amrnb,amrwb,dvvideo,h263,mjpeg,png,jpeg,bmp \
-		--enable-decoder=webp,mp3,aac,ac3,eac3,flac,opus,vorbis,pcm_s16le \
-		--enable-decoder=pcm_s24le,alac,wma,ass,ssa,mov_text,subrip,webvtt \
-		--enable-decoder=h264_mediacodec,hevc_mediacodec,mpeg2_mediacodec,mpeg4_mediacodec,vp8_mediacodec,vp9_mediacodec,av1_mediacodec \
+		--enable-hwaccel=* \
+		--enable-demuxer=* \
+		--enable-muxer=* \
+		--enable-decoder=* \
+		--enable-encoder=* \
 		--enable-parser=* \
 		--enable-bsf=* \
- 		--enable-protocol=file,pipe,appfd \
+		--enable-filter=* \
+		--enable-indev=lavfi \
+		--enable-protocol=file,pipe,fd,data,concat,concatf,cache,subfile,appfd \
     --enable-ffmpeg \
 		--enable-ffprobe \
 		--enable-shared \
