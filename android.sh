@@ -2234,6 +2234,14 @@ buildLibjxl(){
 		sed -i '/^Libs:/ { /-lc++/! s|$| -lc++ -lm| }' "$_jxl_pc_path" || true
 		sed -i '/^Libs\.private:/ { /-lc++/! s|$| -lc++| }' "$_jxl_pc_path" || true
 	done
+	# Brotli is statically linked inside libjxl. Its pc files only list
+	# libbrotlicommon in Requires.private, which non-static pkg-config omits.
+	# Expose it in Libs.private so the umbrella static link adds it last.
+	for _jxl_pc in libjxl.pc libbrotlidec.pc libbrotlienc.pc; do
+		_jxl_pc_path="$PREFIX/lib/pkgconfig/$_jxl_pc"
+		[ -f "$_jxl_pc_path" ] || continue
+		sed -i '/^Libs\.private:/ { /-lbrotlicommon/! s|$| -lbrotlicommon| }' "$_jxl_pc_path" || true
+	done
 }
 
 buildLibsoxr(){
