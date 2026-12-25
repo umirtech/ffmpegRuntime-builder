@@ -2226,6 +2226,14 @@ buildLibjxl(){
 		-DCMAKE_C_FLAGS="-fPIC $EXTRA_CFLAGS" -DCMAKE_CXX_FLAGS="-fPIC $EXTRA_CXXFLAGS" || return 1
 	make -j"$JOBS" || return 1
 	make install || return 1
+	# FFmpeg's pkg-config checks link with the C compiler. libjxl_threads is
+	# C++ (std::thread), so its static pkg-config metadata must expose libc++.
+	for _jxl_pc in libjxl.pc libjxl_threads.pc; do
+		_jxl_pc_path="$PREFIX/lib/pkgconfig/$_jxl_pc"
+		[ -f "$_jxl_pc_path" ] || continue
+		sed -i '/^Libs:/ { /-lc++/! s|$| -lc++ -lm| }' "$_jxl_pc_path" || true
+		sed -i '/^Libs\.private:/ { /-lc++/! s|$| -lc++| }' "$_jxl_pc_path" || true
+	done
 }
 
 buildLibsoxr(){
