@@ -2223,6 +2223,8 @@ buildLibjxl(){
 		-DCMAKE_INSTALL_PREFIX="$PREFIX" -DBUILD_SHARED_LIBS=OFF -DBUILD_TESTING=OFF \
 		-DJPEGXL_ENABLE_TOOLS=OFF -DJPEGXL_ENABLE_BENCHMARK=OFF -DJPEGXL_ENABLE_EXAMPLES=OFF \
 		-DJPEGXL_ENABLE_MANPAGES=OFF -DJPEGXL_ENABLE_VIEWERS=OFF -DJPEGXL_ENABLE_SJPEG=OFF \
+		-DJPEGXL_ENABLE_FUZZERS=OFF -DJPEGXL_ENABLE_DOXYGEN=OFF -DJPEGXL_ENABLE_JNI=OFF \
+		-DJPEGXL_ENABLE_OPENEXR=OFF -DJPEGXL_ENABLE_TCMALLOC=OFF \
 		-DCMAKE_C_FLAGS="-fPIC $EXTRA_CFLAGS" -DCMAKE_CXX_FLAGS="-fPIC $EXTRA_CXXFLAGS" || return 1
 	make -j"$JOBS" || return 1
 	make install || return 1
@@ -2240,7 +2242,11 @@ buildLibjxl(){
 	for _jxl_pc in libjxl.pc libbrotlidec.pc libbrotlienc.pc; do
 		_jxl_pc_path="$PREFIX/lib/pkgconfig/$_jxl_pc"
 		[ -f "$_jxl_pc_path" ] || continue
-		sed -i '/^Libs\.private:/ { /-lbrotlicommon/! s|$| -lbrotlicommon| }' "$_jxl_pc_path" || true
+		if grep -q '^Libs\.private:' "$_jxl_pc_path"; then
+			sed -i '/^Libs\.private:/ { /-lbrotlicommon/! s|$| -lbrotlicommon| }' "$_jxl_pc_path" || true
+		else
+			printf 'Libs.private: -lbrotlicommon\n' >> "$_jxl_pc_path" || true
+		fi
 	done
 }
 
