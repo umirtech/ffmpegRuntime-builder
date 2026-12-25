@@ -2171,6 +2171,9 @@ buildLibvorbis(){
 	TARGET_ARCH=$1; TARGET_CPU=$2; PREFIX=$3; CROSS_PREFIX=$4; EXTRA_CFLAGS=$5; EXTRA_CXXFLAGS=$6; EXTRA_CONFIG=$7
 	cd "${SRC_DIR}/vorbis" || return 1
 	[ -f ./autogen.sh ] && ./autogen.sh >/dev/null 2>&1 || true
+	# libvorbis configure hardcodes the GCC-only -mno-ieee-fp flag on x86;
+	# NDK clang rejects it, so strip it before configuring.
+	sed -i 's/ -mno-ieee-fp//g' configure 2>/dev/null || true
 	CFLAGS="$EXTRA_CFLAGS -I$PREFIX/include" LDFLAGS="-L$PREFIX/lib" OGG_CFLAGS="-I$PREFIX/include" OGG_LIBS="-L$PREFIX/lib -logg" \
 	CC="${CROSS_PREFIX}clang" CXX="${CROSS_PREFIX}clang++" AR="$LLVM_AR" RANLIB="$LLVM_RANLIB" \
 	./configure --host="$(_android_host "$TARGET_ARCH")" --prefix="$PREFIX" --enable-static --disable-shared --with-pic || return 1
@@ -2628,7 +2631,7 @@ create_umbrella_library(){
 -Qunused-arguments \
 -L$SYSROOT/usr/lib/$TARGET_ARCH-linux-android/$ANDROID_API_LEVEL \
 -L$PREFIX/lib \
--o $UMBRELLA_OUT.tmp $LINK_INPUTS $UNIQ_LIBS -Wl,--version-script,$UMBRELLA_VER"
+-o $UMBRELLA_OUT.tmp $LINK_INPUTS $UNIQ_LIBS -llog -Wl,--version-script,$UMBRELLA_VER"
 
 	echo "Linking umbrella library..."
 	if ! $CLANG $LINK_ARGS; then
