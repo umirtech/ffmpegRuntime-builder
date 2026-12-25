@@ -794,6 +794,25 @@ clean_and_fetch_sources(){
 					echo "Using existing ${SRC_DIR}/${dir} tarball source"
 				fi
 			fi
+
+			# libjxl needs its bundled build dependencies; the shallow clone
+			# above does not fetch submodules automatically.
+			if [ "$lib" = "jxl" ] && [ -d "${SRC_DIR}/${dir}/.git" ]; then
+				local _sub_ok=0 _attempt
+				for _attempt in 1 2 3; do
+					if git -C "${SRC_DIR}/${dir}" submodule update --init --depth 1 \
+						third_party/highway third_party/brotli third_party/skcms; then
+						_sub_ok=1
+						break
+					fi
+					echo -e "\e[1;33mWarning: libjxl submodule fetch failed (attempt ${_attempt}/3), retrying...\e[0m"
+					sleep 2
+				done
+				if [ "$_sub_ok" != "1" ]; then
+					echo -e "\e[1;31mError: failed to fetch libjxl submodules\e[0m"
+					return 1
+				fi
+			fi
 		
 		else
 			echo -e "\e[1;33mSkipping lib${lib} fetch (not enabled)\e[0m"
